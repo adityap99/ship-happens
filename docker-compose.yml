@@ -1,0 +1,64 @@
+services:
+  demo-app:
+    build:
+      context: ./demo-app
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./demo-app/src:/app/src   # shared with backend for repair verification
+    environment:
+      - VITE_SHIP_HAPPENS_ENDPOINT=http://localhost:8000
+      - VITE_APP_VERSION=0.1.0
+      - VITE_DEPLOYMENT_HASH=dev
+    networks:
+      - shiphappens
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      # Read for diagnosis (fetch_source_file tool)
+      # Written for repair verification (patch → Vite HMR → test → revert)
+      - ./demo-app/src:/demo-src
+    environment:
+      - DATABASE_URL=postgresql+psycopg://ship:ship@postgres:5432/shiphappens
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY:-}
+      - LANGCHAIN_TRACING_V2=${LANGCHAIN_TRACING_V2:-false}
+      - LANGCHAIN_PROJECT=ship-happens/supervisor
+      - DEMO_APP_URL=http://demo-app:3000
+      - DEMO_SRC_PATH=/demo-src
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - shiphappens
+
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=ship
+      - POSTGRES_PASSWORD=ship
+      - POSTGRES_DB=shiphappens
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ship -d shiphappens"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - shiphappens
+
+volumes:
+  postgres_data:
+
+networks:
+  shiphappens:
+    driver: bridge
