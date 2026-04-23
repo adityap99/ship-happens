@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ship Happens — Pipeline Monitor</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #020817; color: #e2e8f0;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      min-height: 100vh; display: flex; flex-direction: column;
+    }
+    @keyframes spin    { to { transform: rotate(360deg); } }
+    @keyframes fadeIn  { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes pulse   { 0%,100% { opacity:1; } 50% { opacity:.45; } }
+    @keyframes slideIn { from { opacity:0; transform:translateX(-6px); } to { opacity:1; transform:translateX(0); } }
+    header {
+      background: #0f172a; border-bottom: 1px solid #1e293b;
+      padding: 14px 24px; display: flex; align-items: center; gap: 12px;
+      position: sticky; top: 0; z-index: 20; flex-shrink: 0;
+    }
+    header .logo      { font-size: 18px; font-weight: 800; color: #fff; letter-spacing: -.5px; }
+    header .pill      { font-size: 11px; background: #1e3a5f; padding: 2px 8px; border-radius: 4px; color: #7dd3fc; font-weight: 600; }
+    header .spacer    { flex: 1; }
+    header .demo-link { font-size: 12px; color: #64748b; text-decoration: none; }
+    header .demo-link:hover { color: #94a3b8; }
+    .layout { display: flex; flex: 1; overflow: hidden; height: calc(100vh - 53px); }
+    #sidebar {
+      width: 300px; min-width: 300px; background: #080e1a;
+      border-right: 1px solid #1e293b; display: flex; flex-direction: column; overflow: hidden;
+    }
+    #sidebar-header {
+      padding: 16px 18px 12px; border-bottom: 1px solid #1e293b;
+      display: flex; align-items: center; gap: 10px;
+    }
+    #sidebar-header h2 { font-size: 13px; font-weight: 700; color: #94a3b8; letter-spacing: .06em; text-transform: uppercase; flex: 1; }
+    #bug-count { font-size: 11px; background: #1e293b; color: #64748b; padding: 2px 8px; border-radius: 10px; font-weight: 600; }
+    #bug-list  { flex: 1; overflow-y: auto; padding: 8px 0; }
+    .bug-row {
+      padding: 12px 18px; cursor: pointer;
+      border-left: 3px solid transparent;
+      transition: background .15s, border-color .15s;
+      animation: slideIn .25s ease;
+    }
+    .bug-row:hover  { background: #0f172a; }
+    .bug-row.active { background: #0f1f36; border-left-color: #6366f1; }
+    .bug-row-status { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+    .bug-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .bug-dot.resolved  { background: #22c55e; }
+    .bug-dot.running   { background: #f59e0b; animation: pulse 1s ease-in-out infinite; }
+    .bug-dot.queued    { background: #0ea5e9; animation: pulse 1.5s ease-in-out infinite; }
+    .bug-dot.escalated { background: #ef4444; }
+    .bug-dot.idle      { background: #334155; }
+    .bug-error { font-size: 12px; color: #e2e8f0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+    .bug-meta  { font-size: 11px; color: #475569; display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+    .fix-chip  { font-size: 10px; background: rgba(34,197,94,.15); color: #4ade80; border: 1px solid rgba(34,197,94,.3); padding: 1px 6px; border-radius: 4px; font-weight: 700; }
+    #sidebar-empty { padding: 40px 18px; text-align: center; color: #334155; font-size: 13px; line-height: 1.6; }
+    #detail { flex: 1; overflow-y: auto; padding: 28px 32px 60px; }
+    #status-bar { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
+    #status-dot { width: 10px; height: 10px; border-radius: 50%; background: #334155; flex-shrink: 0; transition: background .4s; }
+    #status-dot.live    { background: #22c55e; animation: pulse 1.5s ease-in-out infinite; }
+    #status-dot.running { background: #f59e0b; animation: pulse 1s ease-in-out infinite; }
+    #status-label { font-size: 14px; font-weight: 600; color: #94a3b8; }
+    #elapsed { font-size: 12px; color: #475569; margin-left: 4px; }
+    #failure-id-chip { font-size: 11px; font-family: monospace; background: #0f172a; border: 1px solid #1e293b; padding: 3px 10px; border-radius: 6px; color: #475569; }
+    #pipeline { background: #0f172a; border: 1px solid #1e293b; border-radius: 14px; padding: 24px 28px 20px; margin-bottom: 20px; }
+    #pipeline h2 { font-size: 15px; font-weight: 700; color: #f1f5f9; margin-bottom: 24px; }
+    #steps-row { display: flex; align-items: flex-start; }
+    .step-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1; }
+    .step-bubble { width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; background: #1e293b; flex-shrink: 0; transition: background .5s, box-shadow .5s; }
+    .step-bubble.done   { background: #16a34a; }
+    .step-bubble.active { background: #3b82f6; box-shadow: 0 0 0 5px rgba(59,130,246,.25); }
+    .step-label { font-size: 12px; font-weight: 500; color: #475569; text-align: center; transition: color .4s; }
+    .step-label.done   { color: #4ade80; font-weight: 700; }
+    .step-label.active { color: #93c5fd; font-weight: 700; }
+    .step-desc  { font-size: 10px; color: #334155; text-align: center; line-height: 1.3; }
+    .step-desc.active { color: #7dd3fc; }
+    .connector { height: 2px; flex: 1; background: #1e293b; margin-top: -20px; border-radius: 2px; transition: background .6s; }
+    .connector.done { background: #16a34a; }
+    .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; }
+    .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 20px 24px; margin-bottom: 16px; animation: fadeIn .5s ease; }
+    .card-header { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+    .card-icon  { font-size: 18px; }
+    .card-title { font-size: 14px; font-weight: 700; color: #e2e8f0; letter-spacing: .02em; }
+    .kv { display: flex; gap: 12px; margin-bottom: 8px; align-items: flex-start; }
+    .kv-label { font-size: 12px; color: #64748b; width: 130px; flex-shrink: 0; padding-top: 1px; }
+    .kv-value { font-size: 13px; color: #cbd5e1; word-break: break-word; }
+    .kv-value.mono { font-family: "Cascadia Code","Fira Code",ui-monospace,monospace; }
+    .badge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 4px; color: #fff; margin-right: 6px; margin-bottom: 10px; }
+    .diff-file { font-family: "Cascadia Code","Fira Code",ui-monospace,monospace; font-size: 11px; color: #7dd3fc; background: #0c1929; padding: 3px 10px; border-radius: 4px; display: inline-block; margin-bottom: 8px; }
+    .diff-explanation { font-size: 12px; color: #64748b; font-style: italic; margin-bottom: 10px; }
+    .diff-block { font-family: "Cascadia Code","Fira Code",ui-monospace,monospace; font-size: 12px; border-radius: 8px; overflow: hidden; border: 1px solid #1e293b; }
+    .diff-header { background: #0a0f1e; padding: 5px 14px; font-size: 10px; color: #475569; letter-spacing: .1em; font-weight: 600; }
+    .diff-line { padding: 3px 14px; white-space: pre-wrap; word-break: break-all; }
+    .diff-line.removed { background: rgba(220,38,38,.15); color: #fca5a5; border-left: 3px solid #dc2626; }
+    .diff-line.added   { background: rgba(22,163,74,.15);  color: #86efac; border-left: 3px solid #16a34a; }
+    #activity-log {
+      background: #0a0f1e; border: 1px solid #1e293b; border-radius: 12px;
+      padding: 14px 20px; margin-bottom: 20px;
+      font-family: "Cascadia Code","Fira Code",ui-monospace,monospace; font-size: 12px;
+      max-height: 200px; overflow-y: auto; scroll-behavior: smooth; display: none;
+    }
+    .log-row { display: flex; gap: 14px; padding: 5px 0; border-bottom: 1px solid #0f172a; animation: fadeIn .3s ease; line-height: 1.5; align-items: flex-start; }
+    .log-row:last-child { border-bottom: none; }
+    .log-time { color: #334155; flex-shrink: 0; min-width: 64px; }
+    .log-text { color: #94a3b8; word-break: break-word; }
+    .log-text em   { color: #e2e8f0; font-style: normal; font-weight: 600; }
+    .log-text .dim { color: #475569; }
+    #new-failure-banner { display: none; background: rgba(99,102,241,.15); border: 1px solid rgba(99,102,241,.4); border-radius: 8px; padding: 10px 16px; font-size: 13px; color: #a5b4fc; margin-bottom: 16px; animation: fadeIn .3s ease; }
+    #waiting-state { text-align: center; padding: 60px 20px; color: #334155; }
+    #waiting-state .big { font-size: 48px; margin-bottom: 16px; }
+    #waiting-state p { font-size: 14px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+<header>
+  <span class="logo">&#9889; Ship Happens</span>
+  <span class="pill">Pipeline Monitor</span>
+  <span class="spacer"></span>
+  <a href="http://localhost:3000" class="demo-link" target="_blank">Open Checkout Demo &rarr;</a>
+</header>
+<div class="layout">
+  <div id="sidebar">
+    <div id="sidebar-header">
+      <h2>Reported Bugs</h2>
+      <span id="bug-count">0</span>
+    </div>
+    <div id="bug-list">
+      <div id="sidebar-empty">No bugs captured yet.<br/>Trigger an error in the demo app.</div>
+    </div>
+  </div>
+  <div id="detail">
+    <div id="status-bar">
+      <div id="status-dot"></div>
+      <span id="status-label">Select a bug to inspect&hellip;</span>
+      <span id="elapsed"></span>
+      <span id="failure-id-chip" style="display:none"></span>
+    </div>
+    <div id="new-failure-banner"></div>
+    <div id="pipeline">
+      <h2>Autonomous Repair Pipeline</h2>
+      <div id="steps-row"></div>
+    </div>
+    <div id="activity-log"></div>
+    <div id="result-panels"></div>
+    <div id="waiting-state">
+      <div class="big">&#128065;</div>
+      <p>Select a bug from the sidebar, or go to
+        <a href="http://localhost:3000" target="_blank" style="color:#6366f1">localhost:3000</a>
+        and trigger a new one.</p>
+    </div>
+  </div>
+</div>
+<script>
+const BACKEND = 'http://localhost:8000';
+const STEPS = [
+  { label: 'Queued',      desc: 'Failure captured & queued' },
+  { label: 'Reproducing', desc: 'Playwright replay + LLM' },
+  { label: 'Diagnosing',  desc: 'LLM root-cause classification' },
+  { label: 'Repairing',   desc: 'Generating & verifying fix' },
+  { label: 'Resolved',    desc: 'Fix proposal ready' },
+];
+function statusToStep(s) {
+  switch(s) {
+    case 'queued': case 'processing': return 0;
+    case 'reproducing': return 1;
+    case 'diagnosing':  return 2;
+    case 'repairing':   return 3;
+    case 'resolved':    return 5;
+    default:            return -1;
+  }
+}
+// For terminal bugs (resolved/escalated), infer completed stages from
+// whichever data fields are populated rather than relying on status alone.
+function dataToStep(status, data) {
+  if (!TERM[status]) return statusToStep(status);  // live bug: use status
+  var fp = data.fix_proposal || {};
+  if (status === 'resolved' || (fp.diff && fp.diff.length)) return 6;  // all done
+  if (data.diagnosis) return 4;  // got through diagnosis; repair didn't produce a diff
+  if (data.test_case) return 3;  // got through reproduction; diagnosis reached
+  return 2;  // only queued/reproduced
+}
+function buildStepsRow() {
+  const row = document.getElementById('steps-row');
+  row.innerHTML = '';
+  STEPS.forEach((s, i) => {
+    const w = document.createElement('div');
+    w.className = 'step-wrap';
+    w.innerHTML = '<div class="step-bubble" id="bubble-'+i+'">'+(i+1)+'</div><div class="step-label" id="slabel-'+i+'">'+s.label+'</div><div class="step-desc" id="sdesc-'+i+'">'+s.desc+'</div>';
+    row.appendChild(w);
+    if (i < STEPS.length - 1) {
+      const c = document.createElement('div'); c.className = 'connector'; c.id = 'conn-'+i; row.appendChild(c);
+    }
+  });
+}
+function updatePipelineUI(active) {
+  STEPS.forEach(function(_, i) {
+    const b = document.getElementById('bubble-'+i);
+    const l = document.getElementById('slabel-'+i);
+    const d = document.getElementById('sdesc-'+i);
+    const c = document.getElementById('conn-'+i);
+    const done = i < active, act = i === active;
+    b.className = 'step-bubble' + (done?' done':act?' active':'');
+    l.className = 'step-label'  + (done?' done':act?' active':'');
+    d.className = 'step-desc'   + (act?' active':'');
+    if (act) b.innerHTML = '<span class="spinner"></span>';
+    else if (done) b.innerHTML = '&#10003;';
+    else b.innerHTML = String(i+1);
+    if (c) c.className = 'connector' + (i+1 <= active ? ' done' : '');
+  });
+}
+function esc(s) { return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function kv(label, val, mono) { return '<div class="kv"><span class="kv-label">'+label+'</span><span class="kv-value'+(mono?' mono':'')+'">' + val + '</span></div>'; }
+function badge(t, c) { return '<span class="badge" style="background:'+c+'">'+t+'</span>'; }
+function renderDiff(h) {
+  const rem = (h.original||'').split('\n').filter(Boolean);
+  const add = (h.replacement||'').split('\n');
+  const fn  = (h.file_path||'').split('/').pop();
+  return '<div class="diff-file">'+esc(h.file_path)+'</div>'+(h.explanation?'<div class="diff-explanation">'+esc(h.explanation)+'</div>':'')+'<div class="diff-block"><div class="diff-header">DIFF &#x2500; '+esc(fn)+'</div>'+rem.map(function(l){return '<div class="diff-line removed">- '+esc(l)+'</div>';}).join('')+add.map(function(l){return '<div class="diff-line added">+ '+esc(l)+'</div>';}).join('')+'</div>';
+}
+function renderPanels(data) {
+  var html = '';
+  if (data.error_message) {
+    var stack = (data.error_stack||'').replace(/ {4}at /g,'\n    at ').trim();
+    var ints  = (data.interaction_sequence||[]).map(function(i){return i.selector?i.selector.replace(/\[data-testid=['"']?|['"']?\]/g,''):i.type;}).join(' → ');
+    html += '<div class="card"><div class="card-header"><span class="card-icon">&#x1F41B;</span><span class="card-title">Captured Failure</span></div>'+kv('error.message',esc(data.error_message),true)+(data.url?kv('url',esc(data.url),true):'')+(stack?kv('stack trace','<pre style="font-family:inherit;font-size:11px;color:#64748b;line-height:1.6;white-space:pre-wrap">'+esc(stack)+'</pre>'):'')+(ints?kv('interactions',esc(ints)):'')+'</div>';
+  }
+  if (data.test_case) {
+    var tc = data.test_case;
+    html += '<div class="card"><div class="card-header"><span class="card-icon">&#x1F50D;</span><span class="card-title">Reproduction</span></div>'+(tc.headless_confirmed?badge('&#10003; Headless confirmed','#16a34a'):badge('&#x26A0; Confirmed via stack trace','#f59e0b'))+(tc.confidence!=null?badge('Confidence '+Math.round(tc.confidence*100)+'%','#0ea5e9'):'')+(tc.failure_assertion?kv('assertion',esc(tc.failure_assertion),true):'')+'</div>';
+  }
+  if (data.diagnosis) {
+    var dx=data.diagnosis, rc=dx.root_cause||{}, comp=dx.affected_component||{};
+    html += '<div class="card"><div class="card-header"><span class="card-icon">&#x1F52C;</span><span class="card-title">Diagnosis</span></div>'+(rc.classification?badge(rc.classification,'#7c3aed'):'')+(dx.confidence!=null?badge('Confidence '+Math.round(dx.confidence*100)+'%','#0ea5e9'):'')+(comp.file_path?kv('component',esc(comp.file_path+':'+comp.line_number+' — '+comp.function_name+'()'),true):'')+(dx.failure_condition?kv('condition',esc(dx.failure_condition)):'')+(rc.explanation?kv('explanation',esc(rc.explanation)):'')+'</div>';
+  }
+  if (data.fix_proposal) {
+    var fp=data.fix_proposal;
+    html += '<div class="card"><div class="card-header"><span class="card-icon">&#x1F527;</span><span class="card-title">Fix Proposal</span></div>'+(fp.confidence!=null?badge('Confidence '+Math.round(fp.confidence*100)+'%','#16a34a'):'')+(badge(fp.auto_merge_eligible?'Auto-merge eligible':'Manual review',fp.auto_merge_eligible?'#16a34a':'#f59e0b'))+(fp.diff||[]).map(renderDiff).join('')+'</div>';
+  }
+  if (data.github_issue || data.github_pr) {
+    var issue=data.github_issue||{}, pr=data.github_pr||{};
+    html += '<div class="card"><div class="card-header"><span class="card-icon"><svg width="18" height="18" viewBox="0 0 98 96" fill="currentColor" style="vertical-align:middle;color:#e2e8f0"><path fill-rule="evenodd" clip-rule="evenodd" d="M48.854 0C21.839 0 0 22 0 49.217c0 21.756 13.993 40.172 33.405 46.69 2.427.49 3.316-1.059 3.316-2.362 0-1.141-.08-5.052-.08-9.127-13.59 2.934-16.42-5.867-16.42-5.867-2.184-5.704-5.42-7.17-5.42-7.17-4.448-3.015.324-3.015.324-3.015 4.934.326 7.523 5.052 7.523 5.052 4.367 7.496 11.404 5.378 14.235 4.074.404-3.178 1.699-5.378 3.074-6.6-10.839-1.141-22.243-5.378-22.243-24.283 0-5.378 1.94-9.778 5.014-13.2-.485-1.222-2.184-6.275.486-13.038 0 0 4.125-1.304 13.426 5.052a46.97 46.97 0 0 1 12.214-1.63c4.125 0 8.33.571 12.213 1.63 9.302-6.356 13.427-5.052 13.427-5.052 2.67 6.763.97 11.816.485 13.038 3.155 3.422 5.015 7.822 5.015 13.2 0 18.905-11.404 23.06-22.324 24.283 1.78 1.548 3.316 4.481 3.316 9.126 0 6.6-.08 11.897-.08 13.526 0 1.304.89 2.853 3.316 2.364 19.412-6.52 33.405-24.935 33.405-46.691C97.707 22 75.788 0 48.854 0z"/></svg></span><span class="card-title">GitHub</span></div>'+(issue.url?'<div class="kv"><span class="kv-label">Issue</span><span class="kv-value"><a href="'+esc(issue.url)+'" target="_blank" style="color:#7dd3fc">Issue #'+issue.number+'</a></span></div>':'')+(pr.url?'<div class="kv"><span class="kv-label">Pull Request</span><span class="kv-value"><a href="'+esc(pr.url)+'" target="_blank" style="color:#86efac">PR #'+pr.number+' — '+esc(pr.branch||'')+'</a></span></div>':'')+'</div>';
+  }
+  document.getElementById('result-panels').innerHTML = html;
+}
+function logTs() { return new Date().toLocaleTimeString('en-US',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}); }
+var LOGT = {
+  queued:            function(d){ return '&#9889; <em>Failure ingested</em> — '+esc(d.error_message||'(unknown)'); },
+  reproducing_start: function(d){ var n=(d.interaction_sequence||[]).length; return '&#x1F50D; <em>Reproducing</em> — '+n+' interaction'+(n!==1?'s':'')+'...'; },
+  reproducing_done:  function(d){ var tc=d.test_case||{}; return tc.headless_confirmed?'&#10003; <em>Headless confirmed</em> — '+Math.round((tc.confidence||0)*100)+'%':'&#x26A0; <em>Stack-trace confirmed</em> — '+Math.round((tc.confidence||0)*100)+'%'; },
+  diagnosing_start:  function(){ return '&#x1F52C; <em>Diagnosing</em> — LLM analyzing stack trace...'; },
+  diagnosing_done:   function(d){ var rc=((d.diagnosis||{}).root_cause||{}),comp=((d.diagnosis||{}).affected_component||{}); return '&#10003; <em>'+esc(rc.classification||'')+'</em> in <span class="dim">'+esc(comp.file_path||'')+':'+esc(comp.function_name||'')+'()</span>'; },
+  repairing:         function(d){ var comp=((d.diagnosis||{}).affected_component||{}); return '&#x1F527; <em>Repairing</em> — patching <span class="dim">'+esc(comp.function_name||'unknown')+'()</span>...'; },
+  resolved:          function(d){ var fp=d.fix_proposal||{},issue=d.github_issue||{},pr=d.github_pr||{}; var t='&#x2705; <em>Fix ready</em> — '+Math.round((fp.confidence||0)*100)+'% confidence'; if(issue.url) t+=' · <a href="'+esc(issue.url)+'" target="_blank" style="color:#7dd3fc">Issue #'+issue.number+'</a>'; if(pr.url) t+=' · <a href="'+esc(pr.url)+'" target="_blank" style="color:#86efac">PR #'+pr.number+'</a>'; return t; },
+  escalated:         function(d){ return '&#x26A0;&#xFE0F; <em>Escalated</em> — '+esc(d.escalation_reason||'needs human review'); },
+};
+function addLog(key, data) {
+  var log = document.getElementById('activity-log');
+  if (!log || !LOGT[key]) return;
+  log.style.display = 'block';
+  var r = document.createElement('div'); r.className = 'log-row';
+  r.innerHTML = '<span class="log-time">'+logTs()+'</span><span class="log-text">'+LOGT[key](data)+'</span>';
+  log.appendChild(r); log.scrollTop = log.scrollHeight;
+}
+var watchedId=null, curData={}, lastSt=null, hasTC=false, hasDX=false;
+var runStart=null, timerHandle=null, liveWatch=true;
+var STC = { idle:'#475569',queued:'#0ea5e9',processing:'#0ea5e9',reproducing:'#f59e0b',diagnosing:'#a855f7',repairing:'#f97316',resolved:'#22c55e',escalated:'#ef4444' };
+var STL = { idle:'Watching for failures…',queued:'Failure queued',processing:'Processing…',reproducing:'Reproducing failure…',diagnosing:'Diagnosing root cause…',repairing:'Generating fix…',resolved:'Resolved ✓',escalated:'Escalated — needs human review' };
+var TERM = { resolved:1, escalated:1 };
+function startTimer() { runStart=Date.now(); clearInterval(timerHandle); timerHandle=setInterval(function(){document.getElementById('elapsed').textContent=Math.floor((Date.now()-runStart)/1000)+'s';},1000); }
+function stopTimer() { clearInterval(timerHandle); timerHandle=null; }
+function updateLog(status, data) {
+  if (status==='queued'      && lastSt!=='queued')      addLog('queued', data);
+  if (status==='reproducing' && lastSt!=='reproducing') addLog('reproducing_start', data);
+  if (status==='reproducing' && data.test_case && !hasTC) { addLog('reproducing_done',data); hasTC=true; }
+  if (status==='diagnosing'  && lastSt!=='diagnosing')  addLog('diagnosing_start', data);
+  if (status==='diagnosing'  && data.diagnosis && !hasDX) { addLog('diagnosing_done',data); hasDX=true; }
+  if (status==='repairing'   && lastSt!=='repairing')   addLog('repairing', data);
+  if (TERM[status] && lastSt!==status) addLog(status, data);
+  lastSt = status;
+}
+function applyData(data, isInitial) {
+  var status=data.status||'idle', fid=data.failure_id;
+  if (isInitial && TERM[status]) return;
+  var isNew = fid && fid!==watchedId && liveWatch;
+  if (isNew) {
+    watchedId=fid; curData={}; lastSt=null; hasTC=false; hasDX=false;
+    var log=document.getElementById('activity-log');
+    if(log){log.innerHTML='';log.style.display='none';}
+    document.getElementById('result-panels').innerHTML='';
+    document.getElementById('waiting-state').style.display='none';
+    startTimer();
+    var b=document.getElementById('new-failure-banner');
+    b.style.display='block'; b.textContent='⚡ New failure — pipeline starting ('+fid.slice(0,8)+'…)';
+    setTimeout(function(){b.style.display='none';},5000);
+    refreshList();
+  }
+  Object.keys(data).forEach(function(k){ if(data[k]!=null) curData[k]=data[k]; });
+  if (fid && fid!==watchedId) return;
+  var chip=document.getElementById('failure-id-chip');
+  if(fid){chip.style.display='inline-block';chip.textContent='id: '+fid.slice(0,12)+'…';}else chip.style.display='none';
+  var dot=document.getElementById('status-dot'), lbl=document.getElementById('status-label');
+  lbl.textContent=STL[status]||status; lbl.style.color=STC[status]||'#94a3b8';
+  dot.className=''; dot.style.background='';
+  if(TERM[status]){dot.className='live';dot.style.background=STC[status];stopTimer();}
+  else if(fid && status!=='idle') dot.className='running';
+  updatePipelineUI(dataToStep(status, curData));
+  if(fid){updateLog(status,curData);renderPanels(curData);document.getElementById('waiting-state').style.display='none';}
+  if(!fid||status==='idle') document.getElementById('elapsed').textContent='';
+}
+var bugCache={};
+function dotCls(s) {
+  if(s==='resolved') return 'resolved';
+  if(s==='escalated') return 'escalated';
+  if(s==='queued'||s==='processing') return 'queued';
+  if(s==='reproducing'||s==='diagnosing'||s==='repairing') return 'running';
+  return 'idle';
+}
+function relTime(iso) {
+  if(!iso) return '';
+  var s=Math.floor((Date.now()-new Date(iso).getTime())/1000);
+  if(s<60) return s+'s ago';
+  var m=Math.floor(s/60);
+  if(m<60) return m+'m ago';
+  var h=Math.floor(m/60);
+  return h<24?h+'h ago':Math.floor(h/24)+'d ago';
+}
+function shortErr(msg) {
+  var m=(msg||'').match(/reading ['"](.+)['"]\)/);
+  if(m) return "Cannot read '"+m[1]+"'";
+  var s=msg||'Unknown error';
+  return s.length>48?s.slice(0,45)+'…':s;
+}
+function refreshList() {
+  fetch(BACKEND+'/failures').then(function(r){
+    if(!r.ok) return;
+    return r.json();
+  }).then(function(bugs){
+    if(!bugs) return;
+    document.getElementById('bug-count').textContent=bugs.length;
+    var list=document.getElementById('bug-list'), empty=document.getElementById('sidebar-empty');
+    if(bugs.length===0){if(empty)empty.style.display='block';return;}
+    if(empty) empty.style.display='none';
+    bugs.forEach(function(b){bugCache[b.failure_id]=b;});
+    var known={};
+    list.querySelectorAll('.bug-row').forEach(function(r){known[r.dataset.id]=1;});
+    var inc={};
+    bugs.forEach(function(b){inc[b.failure_id]=1;});
+    Object.keys(known).forEach(function(id){
+      if(!inc[id]){var el=document.getElementById('bug-row-'+id);if(el)el.remove();}
+    });
+    bugs.forEach(function(bug, idx){
+      var isActive=watchedId===bug.failure_id;
+      var inner='<div class="bug-row-status"><span class="bug-dot '+dotCls(bug.status)+'"></span><span class="bug-error">'+esc(shortErr(bug.error_message||'Unknown error'))+'</span></div><div class="bug-meta"><span>'+relTime(bug.created_at)+'</span>'+(bug.has_fix?'<span class="fix-chip">FIX READY</span>':'')+'<span style="margin-left:auto;color:#334155;font-family:monospace;font-size:10px">'+bug.failure_id.slice(0,8)+'</span></div>';
+      var row=document.getElementById('bug-row-'+bug.failure_id);
+      if(!row){
+        row=document.createElement('div');
+        row.className='bug-row'+(isActive?' active':'');
+        row.id='bug-row-'+bug.failure_id;
+        row.dataset.id=bug.failure_id;
+        var children=[].slice.call(list.querySelectorAll('.bug-row'));
+        var after=children[idx-1];
+        if(after) after.parentNode.insertBefore(row, after.nextSibling); else list.insertBefore(row, list.firstChild);
+      } else {
+        if(isActive) row.classList.add('active'); else row.classList.remove('active');
+      }
+      row.innerHTML=inner;
+      (function(id){row.onclick=function(){selectBug(id);};})(bug.failure_id);
+    });
+    if(!watchedId && bugs.length>0){liveWatch=true;selectBug(bugs[0].failure_id);}
+  }).catch(function(e){console.warn('Bug list error',e);});
+}
+function selectBug(failureId) {
+  liveWatch=false;
+  document.querySelectorAll('.bug-row').forEach(function(r){r.classList.remove('active');});
+  var row=document.getElementById('bug-row-'+failureId);
+  if(row) row.classList.add('active');
+  watchedId=failureId; curData={}; lastSt=null; hasTC=false; hasDX=false;
+  var log=document.getElementById('activity-log');
+  if(log){log.innerHTML='';log.style.display='none';}
+  document.getElementById('result-panels').innerHTML='';
+  document.getElementById('new-failure-banner').style.display='none';
+  document.getElementById('waiting-state').style.display='none';
+  document.getElementById('failure-id-chip').style.display='none';
+  document.getElementById('elapsed').textContent='';
+  stopTimer();
+  var lbl=document.getElementById('status-label'), dot=document.getElementById('status-dot');
+  lbl.textContent='Loading…'; lbl.style.color='#475569'; dot.className=''; dot.style.background='';
+  fetch(BACKEND+'/failures/'+failureId).then(function(r){
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  }).then(function(raw){
+    var cached=bugCache[failureId]||{};
+    var data={
+      failure_id:raw.failure_id, status:raw.status, stage:raw.stage,
+      test_case:raw.test_case, diagnosis:raw.diagnosis, fix_proposal:raw.fix_proposal,
+      error_message:cached.error_message||'', url:cached.url||'',
+      interaction_sequence:[],
+      github_issue:(raw.fix_proposal||{}).github_issue || raw.github_issue || null,
+      github_pr:(raw.fix_proposal||{}).github_pr || raw.github_pr || null,
+    };
+    Object.keys(data).forEach(function(k){if(data[k]!=null)curData[k]=data[k];});
+    var chip=document.getElementById('failure-id-chip');
+    chip.style.display='inline-block'; chip.textContent='id: '+failureId.slice(0,12)+'…';
+    var status=data.status||'idle';
+    lbl.textContent=STL[status]||status; lbl.style.color=STC[status]||'#94a3b8';
+    dot.className=''; dot.style.background='';
+    if(TERM[status]){dot.className='live';dot.style.background=STC[status];}
+    else if(status!=='idle') dot.className='running';
+    updatePipelineUI(dataToStep(status, curData));
+    renderPanels(curData);
+    if(!TERM[status]){liveWatch=true;watchedId=failureId;startTimer();}
+  }).catch(function(e){lbl.textContent='Error loading details';console.error(e);});
+}
+function connectSSE() {
+  var es=new EventSource(BACKEND+'/failures/stream');
+  var first=true;
+  es.onmessage=function(e){
+    try{var data=JSON.parse(e.data);applyData(data,first);first=false;if(data.failure_id)refreshList();}
+    catch(err){console.warn('SSE parse error',err);}
+  };
+  es.onerror=function(){console.warn('SSE disconnected');};
+}
+buildStepsRow();
+updatePipelineUI(-1);
+refreshList();
+setInterval(refreshList, 10000);
+connectSSE();
+</script>
+</body>
+</html>

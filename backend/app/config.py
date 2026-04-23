@@ -5,8 +5,9 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "postgresql+psycopg://ship:ship@localhost:5432/shiphappens"
 
-    # LLM
-    anthropic_api_key: str = ""
+    # LLM — OpenRouter
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
 
     # LangSmith (optional — set LANGCHAIN_TRACING_V2=true to enable)
     langchain_api_key: str = ""

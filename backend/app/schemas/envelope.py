@@ -22,7 +22,7 @@ class Interaction(BaseModel):
     selector: str | None = None
     url: str | None = None
     value: str | None = None
-    timestamp: str = ""
+    timestamp: str | int = ""
 
 
 class DomSnapshot(BaseModel):
@@ -43,8 +43,8 @@ class FailureEnvelope(BaseModel):
     timestamp: str
     app_version: str = Field(alias="appVersion", default="0.1.0")
     deployment_hash: str = Field(alias="deploymentHash", default="dev")
-    browser: str
-    viewport: Viewport
+    browser: str = "unknown"
+    viewport: Viewport = Field(default_factory=lambda: Viewport(width=1280, height=720))
     url: str
     error: ErrorInfo
     interaction_sequence: list[Interaction] = Field(alias="interactionSequence", default_factory=list)

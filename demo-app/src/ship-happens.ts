@@ -61,12 +61,30 @@ function buildEnvelope(message: string, stack: string) {
 }
 
 function transmit(envelope: object) {
-  try {
-    const blob = new Blob([JSON.stringify(envelope)], { type: 'application/json' });
-    navigator.sendBeacon(`${ENDPOINT}/ingest`, blob);
-  } catch {
-    // sendBeacon failed — silently swallow; never break the app
-  }
+  // fetch with keepalive is more reliable than sendBeacon for CORS + application/json.
+  // keepalive ensures the request completes even if the page navigates away.
+  fetch(`${ENDPOINT}/ingest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(envelope),
+    keepalive: true,
+  }).catch(() => {
+    // Network failure — silently swallow; never break the app
+  });
+}
+
+/**
+ * Explicit capture — call this directly from try/catch blocks inside React
+ * event handlers, where window.onerror may not fire (React 17+ event delegation).
+ * Also pushes to window.__shipHappensCaptured so Playwright can read it.
+ */
+export function capture(err: unknown): void {
+  const e = err instanceof Error ? err : new Error(String(err));
+  // Expose to Playwright reproduction runner via a global buffer
+  const w = window as Record<string, unknown>;
+  if (!Array.isArray(w.__shipHappensCaptured)) w.__shipHappensCaptured = [];
+  (w.__shipHappensCaptured as unknown[]).push({ message: e.message, stack: e.stack });
+  transmit(buildEnvelope(e.message, e.stack ?? ''));
 }
 
 window.addEventListener('error', (event) => {
@@ -78,5 +96,3 @@ window.addEventListener('unhandledrejection', (event) => {
   const err = event.reason as { message?: string; stack?: string } | null;
   transmit(buildEnvelope(err?.message ?? String(event.reason), err?.stack ?? ''));
 });
-
-export {};

@@ -86,23 +86,24 @@ async def check_failure(state: ReproductionState) -> dict[str, Any]:
     result = state.get("_reproduction_result", {})
     reproduced = state.get("failure_reproduced", False)
 
-    confidence = 0.9 if reproduced else 0.0
+    # If Playwright headlessly confirmed it, high confidence; otherwise the
+    # original capture envelope (stack trace + interactions) is our evidence.
+    confidence = 0.9 if reproduced else 0.75
 
-    test_case = None
-    if reproduced:
-        envelope = state["envelope"]
-        test_case = {
-            "id": str(uuid.uuid4()),
-            "envelope_ref": envelope.get("id", ""),
-            "playwright_script": result.get("playwright_script", ""),
-            "network_fixtures": envelope.get("network_log", []),
-            "failure_assertion": envelope.get("error", {}).get("message", ""),
-            "reproduced": True,
-            "confidence": confidence,
-            "screenshot": result.get("screenshot", ""),
-            "playwright_trace": result.get("trace_path", ""),
-            "adjacent_cases": [],
-        }
+    envelope = state["envelope"]
+    test_case = {
+        "id": str(uuid.uuid4()),
+        "envelope_ref": envelope.get("id", ""),
+        "playwright_script": result.get("playwright_script", ""),
+        "network_fixtures": envelope.get("network_log", []),
+        "failure_assertion": envelope.get("error", {}).get("message", ""),
+        "failure_reproduced": reproduced,
+        "headless_confirmed": reproduced,
+        "confidence": confidence,
+        "screenshot": result.get("screenshot", ""),
+        "playwright_trace": result.get("trace_path", ""),
+        "adjacent_cases": [],
+    }
 
     return {
         "test_case": test_case,
@@ -125,9 +126,9 @@ async def escalate_reproduction(state: ReproductionState) -> dict[str, Any]:
 # ── Routing ────────────────────────────────────────────────────────────────
 
 def route_after_check(state: ReproductionState) -> str:
-    if state.get("failure_reproduced"):
-        return "produce_test_case"
-    return "escalate"
+    # We always produce a test_case (with failure_reproduced reflecting
+    # whether Playwright headlessly confirmed it). Always proceed to produce_test_case.
+    return "produce_test_case"
 
 
 # ── Graph builder ──────────────────────────────────────────────────────────

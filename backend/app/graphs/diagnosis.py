@@ -15,7 +15,7 @@ import logging
 import re
 from typing import Any
 
-from langchain_anthropic import ChatAnthropic
+from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.output_parsers import JsonOutputParser
 from langgraph.graph import StateGraph, END
@@ -111,11 +111,16 @@ async def run_agent(state: DiagnosisState) -> dict[str, Any]:
     Phase 0: single ReAct agent (Claude + two tools).
     Phase 3: replaced by three parallel specialists via Send().
     """
-    llm = ChatAnthropic(
-        model="claude-3-5-sonnet-20241022",
-        api_key=settings.anthropic_api_key,
+    llm = ChatOpenAI(
+        model="anthropic/claude-3.7-sonnet",
+        openai_api_key=settings.openrouter_api_key,
+        openai_api_base=settings.openrouter_base_url,
         temperature=0,
         max_tokens=4096,
+        default_headers={
+            "HTTP-Referer": "https://github.com/adityap99/ship-happens",
+            "X-Title": "ship-happens",
+        },
     )
     agent = create_react_agent(llm, [fetch_source_file, analyze_stack_trace])
 

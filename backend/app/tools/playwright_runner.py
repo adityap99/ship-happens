@@ -116,7 +116,21 @@ async def run_reproduction(
         await _setup_network_mocks(context, network_log)
 
         page = await context.new_page()
-        page.on("pageerror", lambda err: captured_errors.append(err.message))
+        # Capture errors both via pageerror (unhandled) and a window.onerror
+        # init script (catches errors re-thrown by React's event system).
+        await page.add_init_script("""
+            window.__shipHappensErrors = [];
+            const _orig = window.onerror;
+            window.onerror = function(msg, src, line, col, err) {
+                window.__shipHappensErrors.push(err ? err.toString() : String(msg));
+                if (_orig) return _orig.apply(this, arguments);
+            };
+            window.addEventListener('error', function(e) {
+                const s = e.error ? e.error.toString() : e.message;
+                if (s) window.__shipHappensErrors.push(s);
+            });
+        """)
+        page.on("pageerror", lambda err: captured_errors.append(str(err)))
 
         await context.tracing.start(screenshots=True, snapshots=True, sources=True)
 
@@ -126,6 +140,21 @@ async def run_reproduction(
 
             # Give async JS a moment to settle
             await asyncio.sleep(0.5)
+
+            # Harvest errors from our init script (catches unhandled errors)
+            js_errors = await page.evaluate("window.__shipHappensErrors || []")
+            captured_errors.extend(js_errors)
+
+            # Also poll the Ship Happens SDK buffer — the demo app's try/catch
+            # swallows errors before they reach window.onerror, but the SDK
+            # captures them explicitly. We read the buffer the SDK fills.
+            sdk_errors = await page.evaluate("""
+                () => {
+                    const buf = window.__shipHappensCaptured || [];
+                    return buf.map(e => e.message || String(e));
+                }
+            """)
+            captured_errors.extend(sdk_errors)
 
             screenshot_bytes = await page.screenshot(full_page=True)
         except Exception as exc:  # noqa: BLE001
@@ -197,7 +226,7 @@ async def run_test_case(
         browser = await pw.chromium.launch(headless=True)
         context = await browser.new_context(viewport={"width": 1280, "height": 800})
         page = await context.new_page()
-        page.on("pageerror", lambda err: captured_errors.append(err.message))
+        page.on("pageerror", lambda err: captured_errors.append(str(err)))
 
         await context.tracing.start(screenshots=True, snapshots=True)
 

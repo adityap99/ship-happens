@@ -102,7 +102,7 @@ async def _persist_run(
                      created_at, completed_at)
                 VALUES
                     (:id, :failure_id, :stage,
-                     :test_case::jsonb, :diagnosis::jsonb, :fix_proposal::jsonb,
+                     CAST(:test_case AS jsonb), CAST(:diagnosis AS jsonb), CAST(:fix_proposal AS jsonb),
                      :created_at, :completed_at)
                 """
             ),
@@ -142,7 +142,7 @@ async def run_worker() -> None:
 
             try:
                 run_data = await _run_supervisor(failure_id, envelope)
-                final_stage = run_data["result"].get("result", {}).get("stage", "unknown")
+                final_stage = run_data["result"].get("stage", "unknown")
                 status = "resolved" if final_stage == "resolved" else "escalated"
                 await _persist_run(failure_id, run_data["run_id"], run_data, status)
                 logger.info(

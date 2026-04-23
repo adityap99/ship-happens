@@ -9,9 +9,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.database import run_migrations
 from app.routers import ingest_router
@@ -65,6 +68,13 @@ app.add_middleware(
 )
 
 app.include_router(ingest_router)
+
+# ── Dashboard (standalone HTML, served from backend) ──────────────────────
+_static_dir = Path(__file__).parent / "static"
+
+@app.get("/dashboard", include_in_schema=False)
+async def dashboard():
+    return FileResponse(_static_dir / "dashboard.html")
 
 
 @app.get("/healthz")

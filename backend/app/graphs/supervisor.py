@@ -14,7 +14,12 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph, END
+from sqlalchemy import text as _sql_text
 
+from app.database import get_session as _get_session
+from app.events import broadcast as _broadcast
+from app.github_integration import create_issue as _gh_create_issue
+from app.github_integration import create_fix_pr as _gh_create_fix_pr
 from app.graphs.state import WorkflowState, ReproductionState, DiagnosisState, RepairState
 from app.graphs.reproduction import build_reproduction_graph
 from app.graphs.diagnosis import build_diagnosis_graph
@@ -23,6 +28,26 @@ from app.graphs.repair import build_repair_graph
 logger = logging.getLogger(__name__)
 
 CONFIDENCE_THRESHOLD = 0.6   # below this at any stage → escalate
+
+
+async def _update_stage(failure_id: str | None, stage: str, extra: dict | None = None) -> None:
+    """Write the current pipeline stage to DB and push an SSE event."""
+    if not failure_id:
+        return
+    try:
+        async with _get_session() as session:
+            await session.execute(
+                _sql_text("UPDATE failures SET status = :status WHERE id = :id"),
+                {"status": stage, "id": failure_id},
+            )
+            await session.commit()
+    except Exception as exc:
+        logger.warning("Stage update to '%s' failed: %s", stage, exc)
+
+    event: dict = {"failure_id": failure_id, "status": stage}
+    if extra:
+        event.update(extra)
+    _broadcast(event)
 
 
 # ── Subgraph instances (built once, reused) ────────────────────────────────
@@ -47,6 +72,7 @@ async def ingest_node(state: WorkflowState) -> dict[str, Any]:
 
 async def reproduce_node(state: WorkflowState) -> dict[str, Any]:
     """Bridge WorkflowState → ReproductionState, run subgraph, extract results."""
+    await _update_stage(state.get("envelope_id"), "reproducing")
     subgraph_input: ReproductionState = {
         "envelope": state["failure_envelope"],
         "sandbox_id": "",
@@ -61,8 +87,12 @@ async def reproduce_node(state: WorkflowState) -> dict[str, Any]:
 
     result = await _reproduction_graph.ainvoke(subgraph_input)
 
+    # Broadcast partial result so the dashboard shows the Reproduction card immediately.
+    tc = result.get("test_case")
+    _broadcast({"failure_id": state.get("envelope_id"), "status": "reproducing", "test_case": tc})
+
     return {
-        "test_case": result.get("test_case"),
+        "test_case": tc,
         "confidence": result.get("confidence", 0.0),
         "stage": "diagnosing",
     }
@@ -70,6 +100,7 @@ async def reproduce_node(state: WorkflowState) -> dict[str, Any]:
 
 async def diagnose_node(state: WorkflowState) -> dict[str, Any]:
     """Bridge WorkflowState → DiagnosisState, run subgraph, extract results."""
+    await _update_stage(state.get("envelope_id"), "diagnosing")
     test_case = state.get("test_case") or {}
     subgraph_input: DiagnosisState = {
         "test_case": test_case,
@@ -82,8 +113,17 @@ async def diagnose_node(state: WorkflowState) -> dict[str, Any]:
 
     result = await _diagnosis_graph.ainvoke(subgraph_input)
 
+    # Broadcast partial result so the dashboard shows the Diagnosis card immediately.
+    dx = result.get("diagnosis")
+    _broadcast({
+        "failure_id": state.get("envelope_id"),
+        "status": "diagnosing",
+        "test_case": state.get("test_case"),
+        "diagnosis": dx,
+    })
+
     return {
-        "diagnosis": result.get("diagnosis"),
+        "diagnosis": dx,
         "confidence": result.get("confidence", 0.0),
         "stage": "repairing",
     }
@@ -91,14 +131,20 @@ async def diagnose_node(state: WorkflowState) -> dict[str, Any]:
 
 async def repair_node(state: WorkflowState) -> dict[str, Any]:
     """Bridge WorkflowState → RepairState, run subgraph, extract results."""
+    await _update_stage(state.get("envelope_id"), "repairing")
     diagnosis = state.get("diagnosis") or {}
     test_case = state.get("test_case") or {}
 
-    # Stash the playwright script in source_files so the repair subgraph
-    # can pass it to run_reproduction_test without changing the state contract.
+    # Stash the playwright script and raw stack trace in source_files so the
+    # repair subgraph can load all call-site files without changing the state contract.
     source_files: dict[str, str] = {}
     if test_case.get("playwright_script"):
         source_files["__playwright_script__"] = test_case["playwright_script"]
+    envelope = state.get("failure_envelope") or {}
+    stack_trace = envelope.get("error", {}).get("stack_trace", "") or \
+                  envelope.get("error", {}).get("stackTrace", "")
+    if stack_trace:
+        source_files["__stack_trace__"] = stack_trace
 
     subgraph_input: RepairState = {
         "diagnosis": diagnosis,
@@ -149,7 +195,46 @@ async def integrate_node(state: WorkflowState) -> dict[str, Any]:
                 hunk.get("replacement", "")[:80],
             )
 
-    return {"stage": "resolved"}
+    # ── GitHub integration ──────────────────────────────────────────────────
+    github_issue: dict = {}
+    github_pr: dict = {}
+    failure_id = state.get("envelope_id") or ""
+    envelope   = state.get("failure_envelope") or {}
+    diagnosis  = state.get("diagnosis") or {}
+    test_case  = state.get("test_case") or {}
+
+    try:
+        github_issue = await _gh_create_issue(failure_id, envelope, diagnosis, test_case)
+    except Exception as exc:
+        logger.warning("GitHub issue creation failed: %s", exc)
+
+    if github_issue and fix.get("diff"):
+        try:
+            github_pr = await _gh_create_fix_pr(
+                failure_id, github_issue["number"], fix, diagnosis
+            )
+        except Exception as exc:
+            logger.warning("GitHub PR creation failed: %s", exc)
+
+    # Embed github links into fix_proposal so they are persisted in workflow_runs
+    # and available when the /failures/{id} API endpoint is queried later.
+    updated_fix = dict(fix)
+    if github_issue:
+        updated_fix["github_issue"] = github_issue
+    if github_pr:
+        updated_fix["github_pr"] = github_pr
+
+    await _update_stage(
+        state.get("envelope_id"), "resolved",
+        extra={
+            "fix_proposal": updated_fix,
+            "diagnosis": diagnosis,
+            "test_case": test_case,
+            "github_issue": github_issue or None,
+            "github_pr": github_pr or None,
+        },
+    )
+    return {"stage": "resolved", "fix_proposal": updated_fix}
 
 
 async def escalate_node(state: WorkflowState) -> dict[str, Any]:
@@ -165,6 +250,7 @@ async def escalate_node(state: WorkflowState) -> dict[str, Any]:
         reason,
         state.get("envelope_id"),
     )
+    await _update_stage(state.get("envelope_id"), "escalated", extra={"escalation_reason": reason})
     return {"stage": "escalated", "escalation_reason": reason}
 
 
@@ -177,21 +263,25 @@ def route_after_ingest(state: WorkflowState) -> str:
 
 
 def route_after_reproduce(state: WorkflowState) -> str:
-    if (state.get("confidence") or 0) < CONFIDENCE_THRESHOLD:
-        return "escalate"
+    # Phase 0: always proceed to diagnosis — the stack trace is sufficient
+    # even when Playwright couldn't reproduce the error headlessly.
+    # Phase 2 re-enables the gate once reproduction is reliable.
     return "diagnose"
 
 
 def route_after_diagnose(state: WorkflowState) -> str:
-    if (state.get("confidence") or 0) < CONFIDENCE_THRESHOLD:
-        return "escalate"
+    # Phase 0: always proceed to repair — diagnosis always produces a result.
+    # Phase 2 re-enables the confidence gate once diagnosis is stable.
     return "repair"
 
 
 def route_after_repair(state: WorkflowState) -> str:
-    if (state.get("confidence") or 0) < CONFIDENCE_THRESHOLD:
-        return "escalate"
-    return "integrate"
+    # Route to integrate if we have any diff to propose, regardless of confidence.
+    # Only escalate when repair produced nothing at all.
+    fix = state.get("fix_proposal") or {}
+    if fix.get("diff"):
+        return "integrate"
+    return "escalate"
 
 
 # ── Graph builder ──────────────────────────────────────────────────────────
